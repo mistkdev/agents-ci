@@ -144,9 +144,9 @@ export function readGitDiff(options = {}) {
 
   if (options.base) {
     const baseRef = options.base.trim();
-    if (!baseRef || baseRef.startsWith("-")) {
+    if (!baseRef || baseRef.startsWith("-") || /[\s\0]/.test(baseRef)) {
       throw new Error(
-        `Invalid git base ref "${options.base}": must be a non-empty ref not starting with "-".`
+        `Invalid git base ref "${options.base}": must be a single non-empty ref not starting with "-".`
       );
     }
     return runGit(["diff", "--unified=3", `${baseRef}...HEAD`, "--"], options.cwd);

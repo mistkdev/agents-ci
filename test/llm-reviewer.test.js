@@ -140,3 +140,22 @@ test("runLlmReview rejects non-http(s) base URLs", async () => {
     /Only http: and https: are allowed/
   );
 });
+
+test("buildReviewPrompt redacts secrets before sending diff to LLM and includes prompt-injection guard", () => {
+  const syntheticKey = ["xai", "z".repeat(26)].join("-");
+  const secretFiles = parseUnifiedDiff(
+    [
+      "diff --git a/src/secret.js b/src/secret.js",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/secret.js",
+      "@@ -0,0 +1 @@",
+      `+const apiKey = "${syntheticKey}";`,
+    ].join("\n")
+  );
+
+  const prompt = buildReviewPrompt(SAMPLE_SPEC, secretFiles);
+  assert.equal(prompt.user.includes(syntheticKey), false);
+  assert.ok(prompt.user.includes("[REDACTED]"));
+  assert.ok(prompt.system.includes("untrusted data"));
+});

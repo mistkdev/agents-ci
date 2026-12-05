@@ -125,7 +125,7 @@ jobs:
           fetch-depth: 0
 
       - name: Run agents-ci
-        uses: mistkdev/agents-ci@v0.1.0
+        uses: mistkdev/agents-ci@v0.1.1
         with:
           spec: AGENTS.md
           base: origin/${{ github.base_ref }}

@@ -13,6 +13,7 @@ export {
   DEFAULT_XAI_BASE_URL,
   DEFAULT_XAI_MODEL,
   parseLlmReviewResponse,
+  redactSecrets,
   runLlmReview,
 } from "./llm-reviewer.js";
 

@@ -92,7 +92,7 @@ export function formatTerminalReport(result, options = {}) {
 }
 
 function escapeMarkdownCell(text) {
-  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  return text.replace(/\|/g, "\\|").replace(/`/g, "'").replace(/\r?\n/g, " ");
 }
 
 export function formatMarkdownReport(result) {
@@ -115,7 +115,11 @@ export function formatMarkdownReport(result) {
   lines.push("");
 
   if (result.summary) {
-    lines.push(`> ${result.summary}`);
+    const quoted = result.summary
+      .split(/\r?\n/)
+      .map((line) => `> ${line}`)
+      .join("\n");
+    lines.push(quoted);
     lines.push("");
   }
 

@@ -96,9 +96,13 @@ test("readGitDiff reads unstaged and staged changes from a real git repo", () =>
   }
 });
 
-test("readGitDiff rejects flag-like base refs to prevent git option injection", () => {
+test("readGitDiff rejects flag-like or whitespace base refs to prevent git option injection", () => {
   assert.throws(
     () => readGitDiff({ base: "--output=/tmp/evil" }),
+    /Invalid git base ref/
+  );
+  assert.throws(
+    () => readGitDiff({ base: "main --stat" }),
     /Invalid git base ref/
   );
 });

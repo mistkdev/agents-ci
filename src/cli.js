@@ -15,7 +15,7 @@ import {
 import { runStaticChecks } from "./static-checker.js";
 import { DEFAULT_AGENTS_MD } from "./templates.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 
 const HELP_TEXT = `agents-ci v${VERSION}
 Turn repository AGENTS.md guidelines into automated diff & PR checks.
@@ -116,7 +116,12 @@ async function handleLint(args) {
     return 0;
   }
 
-  const format = values.format === "json" ? "json" : "terminal";
+  const format = (values.format ?? "terminal").toLowerCase();
+  if (format !== "terminal" && format !== "json") {
+    throw new Error(
+      `Invalid --format "${values.format}" for lint. Use terminal or json.`
+    );
+  }
   const specPath = values.spec ?? "AGENTS.md";
   const spec = loadAgentsSpec(specPath);
   const findings = lintAgentsSpec(spec);

@@ -157,6 +157,7 @@ export function runStaticChecks(
   options?: StaticCheckOptions
 ): Finding[];
 
+export function redactSecrets(text: string): string;
 export function buildReviewPrompt(
   spec: AgentsSpec,
   files: DiffFile[],
