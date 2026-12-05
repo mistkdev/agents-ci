@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 22, 24]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Run unit and CLI tests
+        run: npm test
+
+      - name: Lint repository AGENTS.md
+        run: npm run lint:spec
+
+      - name: Run sample diff demo (non-failing check)
+        run: node src/cli.js review --diff-file examples/sample.diff --no-llm --fail-on none

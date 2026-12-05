@@ -1,0 +1,65 @@
+name: "agents-ci Review"
+description: "Enforce AGENTS.md guidelines on pull requests using static checks and optional xAI / Grok API review."
+branding:
+  icon: "shield"
+  color: "gray-dark"
+
+inputs:
+  spec:
+    description: "Path to AGENTS.md"
+    required: false
+    default: "AGENTS.md"
+  base:
+    description: "Git base ref to diff against (e.g. origin/main)"
+    required: false
+    default: "origin/main"
+  fail-on:
+    description: "Fail the workflow on severity level: error | warn | none"
+    required: false
+    default: "error"
+  enable-llm:
+    description: "Enable xAI / Grok semantic review (true | false)"
+    required: false
+    default: "false"
+  model:
+    description: "Model ID for semantic review (e.g. grok-4.7 or latest)"
+    required: false
+    default: "grok-4.7"
+  xai-api-key:
+    description: "xAI API key (optional unless enable-llm is true)"
+    required: false
+    default: ""
+  format:
+    description: "Output format: terminal | markdown | json"
+    required: false
+    default: "markdown"
+  out:
+    description: "Optional file path to write the formatted report"
+    required: false
+    default: "agents-ci-report.md"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Run agents-ci review
+      shell: bash
+      env:
+        XAI_API_KEY: ${{ inputs.xai-api-key }}
+        XAI_MODEL: ${{ inputs.model }}
+      run: |
+        LLM_FLAG="--no-llm"
+        if [ "${{ inputs.enable-llm }}" = "true" ]; then
+          LLM_FLAG="--llm"
+        fi
+        node "${{ github.action_path }}/src/cli.js" review \
+          --spec "${{ inputs.spec }}" \
+          --base "${{ inputs.base }}" \
+          --format "${{ inputs.format }}" \
+          --fail-on "${{ inputs.fail-on }}" \
+          --out "${{ inputs.out }}" \
+          $LLM_FLAG

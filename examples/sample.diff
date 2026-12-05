@@ -1,0 +1,25 @@
+diff --git a/src/demo-helper.js b/src/demo-helper.js
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/src/demo-helper.js
+@@ -0,0 +1,12 @@
++export function formatSummary(title, count) {
++  console.log("debug summary:", title, count);
++  return `${title}: ${count} item(s)`;
++}
++
++export function pickStatus(passed) {
++<<<<<<< HEAD
++  return passed ? "PASS" : "FAIL";
++=======
++  return passed ? "OK" : "ERROR";
++>>>>>>> feature/status-text
++}
+diff --git a/.env.local b/.env.local
+new file mode 100644
+index 0000000..2222222
+--- /dev/null
++++ b/.env.local
+@@ -0,0 +1 @@
++XAI_API_KEY=placeholder_local_value
