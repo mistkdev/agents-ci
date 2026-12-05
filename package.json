@@ -1,0 +1,42 @@
+{
+  "name": "agents-ci",
+  "version": "0.1.0",
+  "description": "Turn repository AGENTS.md guidelines into automated diff & PR checks for Grok Build, xAI API, and CI workflows.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "agents-ci": "./src/cli.js"
+  },
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "types",
+    "action.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "agents-md",
+    "grok",
+    "grok-build",
+    "xai",
+    "code-review",
+    "ci",
+    "github-action",
+    "cli"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "lint:spec": "node src/cli.js lint",
+    "demo": "node src/cli.js review --diff-file examples/sample.diff --no-llm"
+  }
+}
