@@ -8,6 +8,32 @@ const ANSI = {
   green: "\x1b[32m",
 };
 
+// C0/C1 control characters (incl. ESC) and bidi overrides. File names, LLM
+// output and API errors are untrusted and must not drive the terminal.
+const UNSAFE_CHARS_RE =
+  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
+
+function visibleEscape(ch) {
+  return `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+}
+
+/**
+ * Make untrusted text safe for a single terminal line.
+ * @param {unknown} text
+ */
+export function sanitizeText(text) {
+  return String(text ?? "")
+    .replace(/\r?\n|\t/g, " ")
+    .replace(UNSAFE_CHARS_RE, visibleEscape);
+}
+
+function sanitizeBlock(text) {
+  return String(text ?? "")
+    .split(/\r?\n/)
+    .map(sanitizeText)
+    .join("\n");
+}
+
 function paint(text, code, enabled) {
   return enabled ? `${code}${text}${ANSI.reset}` : text;
 }
@@ -52,12 +78,12 @@ export function formatTerminalReport(result, options = {}) {
 
   const lines = [];
   lines.push(
-    `${paint("agents-ci", ANSI.bold, color)} [${statusBadge}]  spec: ${result.specPath}`
+    `${paint("agents-ci", ANSI.bold, color)} [${statusBadge}]  spec: ${sanitizeText(result.specPath)}`
   );
   lines.push(
     paint(
       `Files: ${result.filesChecked} | +${result.totalAdditions} -${result.totalDeletions} | Mode: ${
-        result.llmUsed ? `static + llm (${result.model ?? "unknown"})` : "static only"
+        result.llmUsed ? `static + llm (${sanitizeText(result.model ?? "unknown")})` : "static only"
       }`,
       ANSI.dim,
       color
@@ -69,13 +95,13 @@ export function formatTerminalReport(result, options = {}) {
     lines.push(paint("No issues found.", ANSI.green, color));
   } else {
     for (const finding of result.findings) {
-      const loc = paint(formatLocation(finding), ANSI.bold, color);
-      const ruleTag = paint(`[${finding.ruleId}]`, ANSI.dim, color);
+      const loc = paint(sanitizeText(formatLocation(finding)), ANSI.bold, color);
+      const ruleTag = paint(`[${sanitizeText(finding.ruleId)}]`, ANSI.dim, color);
       lines.push(
-        `  ${severityLabel(finding.severity, color)} ${loc} ${ruleTag} ${finding.message}`
+        `  ${severityLabel(finding.severity, color)} ${loc} ${ruleTag} ${sanitizeText(finding.message)}`
       );
       if (finding.suggestion) {
-        lines.push(paint(`        -> ${finding.suggestion}`, ANSI.dim, color));
+        lines.push(paint(`        -> ${sanitizeText(finding.suggestion)}`, ANSI.dim, color));
       }
     }
   }
@@ -85,14 +111,33 @@ export function formatTerminalReport(result, options = {}) {
     `Summary: ${counts.errors} error(s), ${counts.warnings} warning(s), ${counts.infos} info`
   );
   if (result.summary) {
-    lines.push(result.summary);
+    lines.push(sanitizeBlock(result.summary));
   }
 
   return lines.join("\n") + "\n";
 }
 
-function escapeMarkdownCell(text) {
-  return text.replace(/\|/g, "\\|").replace(/`/g, "'").replace(/\r?\n/g, " ");
+/**
+ * Text for a Markdown code span inside a table cell.
+ */
+function codeSpanText(text) {
+  return sanitizeText(text).replace(/`/g, "'").replace(/\|/g, "\\|");
+}
+
+/**
+ * Escape untrusted text for GitHub-flavored Markdown: no raw HTML, no links or
+ * images, no autolinks and no @mentions, whoever wrote the text.
+ * @param {unknown} text
+ */
+export function escapeMarkdownText(text) {
+  return sanitizeText(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/([\\`*_{}[\]()#!|~])/g, "\\$1")
+    .replace(/@/g, "@&#8203;")
+    .replace(/:\/\//g, ":&#8203;//")
+    .replace(/\bwww\./gi, (m) => `${m.slice(0, 3)}&#8203;.`);
 }
 
 export function formatMarkdownReport(result) {
@@ -102,12 +147,12 @@ export function formatMarkdownReport(result) {
 
   lines.push(`## agents-ci Review (${badge})`);
   lines.push("");
-  lines.push(`- **Spec:** \`${result.specPath}\``);
+  lines.push(`- **Spec:** \`${codeSpanText(result.specPath)}\``);
   lines.push(
     `- **Diff:** ${result.filesChecked} file(s), \`+${result.totalAdditions}\` / \`-${result.totalDeletions}\``
   );
   lines.push(
-    `- **Mode:** ${result.llmUsed ? `Static + LLM (\`${result.model ?? "unknown"}\`)` : "Static checks only"}`
+    `- **Mode:** ${result.llmUsed ? `Static + LLM (\`${codeSpanText(result.model ?? "unknown")}\`)` : "Static checks only"}`
   );
   lines.push(
     `- **Totals:** ${counts.errors} error(s), ${counts.warnings} warning(s), ${counts.infos} info`
@@ -115,9 +160,9 @@ export function formatMarkdownReport(result) {
   lines.push("");
 
   if (result.summary) {
-    const quoted = result.summary
+    const quoted = String(result.summary)
       .split(/\r?\n/)
-      .map((line) => `> ${line}`)
+      .map((line) => `> ${escapeMarkdownText(line)}`)
       .join("\n");
     lines.push(quoted);
     lines.push("");
@@ -130,10 +175,10 @@ export function formatMarkdownReport(result) {
     lines.push("| :--- | :--- | :--- | :--- |");
     for (const f of result.findings) {
       const detail = f.suggestion
-        ? `${f.message} *(Suggestion: ${f.suggestion})*`
-        : f.message;
+        ? `${escapeMarkdownText(f.message)} *(Suggestion: ${escapeMarkdownText(f.suggestion)})*`
+        : escapeMarkdownText(f.message);
       lines.push(
-        `| **${f.severity.toUpperCase()}** | \`${escapeMarkdownCell(formatLocation(f))}\` | \`${escapeMarkdownCell(f.ruleId)}\` | ${escapeMarkdownCell(detail)} |`
+        `| **${String(f.severity).toUpperCase()}** | \`${codeSpanText(formatLocation(f))}\` | \`${codeSpanText(f.ruleId)}\` | ${detail} |`
       );
     }
   }
@@ -184,18 +229,18 @@ export function formatLintReport(
     : paint("FAIL", ANSI.red + ANSI.bold, color);
 
   const lines = [];
-  lines.push(`${paint("agents-ci lint", ANSI.bold, color)} [${badge}]  ${specPath}`);
+  lines.push(`${paint("agents-ci lint", ANSI.bold, color)} [${badge}]  ${sanitizeText(specPath)}`);
 
   if (findings.length === 0) {
     lines.push(paint("Spec looks clean and ready for coding agents.", ANSI.green, color));
   } else {
     lines.push("");
     for (const f of findings) {
-      const loc = paint(formatLocation(f), ANSI.bold, color);
-      const tag = paint(`[${f.ruleId}]`, ANSI.dim, color);
-      lines.push(`  ${severityLabel(f.severity, color)} ${loc} ${tag} ${f.message}`);
+      const loc = paint(sanitizeText(formatLocation(f)), ANSI.bold, color);
+      const tag = paint(`[${sanitizeText(f.ruleId)}]`, ANSI.dim, color);
+      lines.push(`  ${severityLabel(f.severity, color)} ${loc} ${tag} ${sanitizeText(f.message)}`);
       if (f.suggestion) {
-        lines.push(paint(`        -> ${f.suggestion}`, ANSI.dim, color));
+        lines.push(paint(`        -> ${sanitizeText(f.suggestion)}`, ANSI.dim, color));
       }
     }
   }

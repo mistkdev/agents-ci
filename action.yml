@@ -10,15 +10,19 @@ inputs:
     required: false
     default: "AGENTS.md"
   base:
-    description: "Git base ref to diff against (e.g. origin/main)"
+    description: "Git base ref to diff against (e.g. origin/main). Needs a checkout with history (fetch-depth: 0)."
     required: false
     default: "origin/main"
+  spec-from-base:
+    description: "Read AGENTS.md from the base ref instead of the pull request, so a PR cannot relax its own rules (true | false)"
+    required: false
+    default: "true"
   fail-on:
     description: "Fail the workflow on severity level: error | warn | none"
     required: false
     default: "error"
   enable-llm:
-    description: "Enable xAI / Grok semantic review (true | false)"
+    description: "Send AGENTS.md and the redacted diff to the xAI API for a semantic review (true | false)"
     required: false
     default: "false"
   model:
@@ -26,7 +30,7 @@ inputs:
     required: false
     default: "grok-4.7"
   xai-api-key:
-    description: "xAI API key (optional unless enable-llm is true)"
+    description: "xAI API key (required when enable-llm is true; only ever sent to *.x.ai)"
     required: false
     default: ""
   format:
@@ -42,7 +46,7 @@ runs:
   using: "composite"
   steps:
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: "22"
 
@@ -54,6 +58,7 @@ runs:
         XAI_MODEL: ${{ inputs.model }}
         INPUT_SPEC: ${{ inputs.spec }}
         INPUT_BASE: ${{ inputs.base }}
+        INPUT_SPEC_FROM_BASE: ${{ inputs.spec-from-base }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_OUT: ${{ inputs.out }}
@@ -63,8 +68,13 @@ runs:
         if [ "$INPUT_ENABLE_LLM" = "true" ]; then
           LLM_FLAG="--llm"
         fi
+        SPEC_REF_ARGS=()
+        if [ "$INPUT_SPEC_FROM_BASE" = "true" ]; then
+          SPEC_REF_ARGS=(--spec-ref "$INPUT_BASE")
+        fi
         node "$ACTION_PATH/src/cli.js" review \
           --spec "$INPUT_SPEC" \
+          "${SPEC_REF_ARGS[@]}" \
           --base "$INPUT_BASE" \
           --format "$INPUT_FORMAT" \
           --fail-on "$INPUT_FAIL_ON" \

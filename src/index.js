@@ -4,9 +4,21 @@ export {
   parseAgentsMarkdown,
 } from "./agents-parser.js";
 
-export { parseUnifiedDiff, readGitDiff } from "./git-diff.js";
+export {
+  assertSafeRef,
+  parseUnifiedDiff,
+  readGitDiff,
+  readGitFileAtRef,
+} from "./git-diff.js";
 
-export { matchGlob, runStaticChecks } from "./static-checker.js";
+export {
+  BUILTIN_SENSITIVE_FILE_GLOBS,
+  isSensitiveFile,
+  matchGlob,
+  runStaticChecks,
+} from "./static-checker.js";
+
+export { findSecret, SECRET_TOKEN_PATTERNS } from "./secrets.js";
 
 export {
   buildReviewPrompt,
@@ -14,15 +26,18 @@ export {
   DEFAULT_XAI_MODEL,
   parseLlmReviewResponse,
   redactSecrets,
+  resolveApiKey,
   runLlmReview,
 } from "./llm-reviewer.js";
 
 export {
   countSeverities,
+  escapeMarkdownText,
   formatJsonReport,
   formatLintReport,
   formatMarkdownReport,
   formatTerminalReport,
+  sanitizeText,
 } from "./reporter.js";
 
 export { DEFAULT_AGENTS_MD } from "./templates.js";

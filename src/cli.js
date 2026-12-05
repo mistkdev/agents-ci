@@ -11,11 +11,12 @@ import {
   formatLintReport,
   formatMarkdownReport,
   formatTerminalReport,
+  sanitizeText,
 } from "./reporter.js";
 import { runStaticChecks } from "./static-checker.js";
 import { DEFAULT_AGENTS_MD } from "./templates.js";
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 
 const HELP_TEXT = `agents-ci v${VERSION}
 Turn repository AGENTS.md guidelines into automated diff & PR checks.
@@ -27,15 +28,19 @@ Usage:
 
 Review options:
   --spec <path>                Path to AGENTS.md (default: AGENTS.md)
-  --staged                     Review staged git changes (--cached)
+  --spec-ref <ref>             Read AGENTS.md from this git ref (e.g. origin/main) so a
+                               change cannot edit its own rules
+  --staged                    Review staged git changes (--cached)
   --base <ref>                 Review diff from <ref>...HEAD (e.g. origin/main)
   --diff-file <path>           Read unified diff from a file instead of git
   --format <fmt>               Output format: terminal | markdown | json (default: terminal)
-  --llm                        Force LLM semantic review (requires XAI_API_KEY or OPENAI_API_KEY)
-  --no-llm                     Run deterministic static checks only
+  --llm                        Send AGENTS.md and the redacted diff to the LLM API for a
+                               semantic review (off unless this flag is given)
+  --no-llm                     Run deterministic static checks only (default; wins over --llm)
   --dry-run                    Build LLM prompt & token estimate without calling the API
   --model <id>                 Model ID (default: XAI_MODEL or ${DEFAULT_XAI_MODEL})
-  --base-url <url>             API base URL (default: XAI_BASE_URL or https://api.x.ai/v1)
+  --base-url <url>             API base URL (default: XAI_BASE_URL or https://api.x.ai/v1;
+                               https only, http allowed for localhost)
   --max-diff-chars <n>         Max diff characters sent to LLM (default: 24000)
   --fail-on <level>            Exit 1 on: error | warn | none (default: error)
   --no-builtins                Disable built-in secret/conflict/sensitive-file checks
@@ -49,8 +54,13 @@ Init options:
   --out <path>                 Destination file (default: AGENTS.md)
   --force                      Overwrite existing file
 
+API keys (only used with --llm):
+  XAI_API_KEY                  Sent only to *.x.ai endpoints
+  OPENAI_API_KEY               Sent only to *.openai.com endpoints
+  AGENTS_CI_API_KEY            Sent to whatever --base-url points at
+
 General:
-  -h, --help                   Show this help message
+  -h, --help                  Show this help message
   -v, --version                Print version
 `;
 
@@ -136,6 +146,7 @@ async function handleReview(args) {
     args,
     options: {
       spec: { type: "string", default: "AGENTS.md" },
+      "spec-ref": { type: "string" },
       staged: { type: "boolean", default: false },
       base: { type: "string" },
       "diff-file": { type: "string" },
@@ -179,7 +190,8 @@ async function handleReview(args) {
   }
 
   const specPath = values.spec ?? "AGENTS.md";
-  const spec = loadAgentsSpec(specPath);
+  const specRef = values["spec-ref"]?.trim() ? values["spec-ref"] : undefined;
+  const spec = loadAgentsSpec(specPath, { ref: specRef });
 
   const rawDiff = readGitDiff({
     staged: values.staged,
@@ -195,11 +207,10 @@ async function handleReview(args) {
     builtins: !values["no-builtins"],
   });
 
-  const hasApiKey = Boolean(process.env.XAI_API_KEY || process.env.OPENAI_API_KEY);
+  // Code only leaves the machine when --llm is given explicitly; having an API
+  // key in the environment is not consent. --dry-run never calls the API.
   const shouldRunLlm =
-    Boolean(values["dry-run"]) ||
-    (Boolean(values.llm) && !values["no-llm"]) ||
-    (!values["no-llm"] && hasApiKey);
+    Boolean(values["dry-run"]) || (Boolean(values.llm) && !values["no-llm"]);
 
   let llmFindings = [];
   let llmUsed = false;
@@ -221,7 +232,7 @@ async function handleReview(args) {
     summary = llmOut.summary;
   } else {
     summary =
-      "Static checks completed. Set XAI_API_KEY to also enable Grok semantic review.";
+      "Static checks completed. Pass --llm (with XAI_API_KEY) to also run a Grok semantic review.";
   }
 
   const findings = [...staticFindings, ...llmFindings];
@@ -280,7 +291,7 @@ async function main() {
     }
   } catch (err) {
     process.stderr.write(
-      `Error: ${err instanceof Error ? err.message : String(err)}\n`
+      `Error: ${sanitizeText(err instanceof Error ? err.message : String(err))}\n`
     );
     exitCode = 1;
   }

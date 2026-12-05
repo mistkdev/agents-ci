@@ -1,7 +1,13 @@
 import fs from "node:fs";
+import { readGitFileAtRef } from "./git-diff.js";
 
 const VALID_SEVERITIES = new Set(["error", "warn", "info"]);
 const MAX_RECOMMENDED_SPEC_CHARS = 15000;
+
+// A quantified group that itself contains a quantifier, e.g. (a+)+ or (\w*)*:
+// the classic shape of catastrophic backtracking.
+const NESTED_QUANTIFIER_RE =
+  /\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,\d*\})(?:[^()\\]|\\.)*\)(?:[+*]|\{\d+,\d*\})/;
 
 function parseSeverity(raw, fallback) {
   if (!raw) return fallback;
@@ -282,7 +288,27 @@ export function parseAgentsMarkdown(content, sourcePath = "AGENTS.md") {
   };
 }
 
-export function loadAgentsSpec(specPath) {
+/**
+ * Load AGENTS.md from the working tree, or from a git ref (e.g. the PR base)
+ * so that a change cannot edit the rules it is being checked against.
+ * If the file does not exist at the ref, the working-tree copy is used and
+ * `spec.refFallback` records the ref (the static checker then warns).
+ * @param {string} specPath
+ * @param {{ ref?: string, cwd?: string }} [options]
+ */
+export function loadAgentsSpec(specPath, options = {}) {
+  if (options.ref) {
+    const content = readGitFileAtRef(options.ref, specPath, options.cwd);
+    if (content !== null) {
+      const spec = parseAgentsMarkdown(content, specPath);
+      spec.sourceRef = options.ref.trim();
+      return spec;
+    }
+    const spec = loadAgentsSpec(specPath);
+    spec.refFallback = options.ref.trim();
+    return spec;
+  }
+
   if (!fs.existsSync(specPath)) {
     throw new Error(
       `Could not find AGENTS spec at "${specPath}". Run "agents-ci init" to scaffold a starter AGENTS.md.`
@@ -339,6 +365,20 @@ export function lintAgentsSpec(spec) {
       message: `AGENTS.md is ${spec.rawContent.length} characters (recommended <= ${MAX_RECOMMENDED_SPEC_CHARS}). Oversized specs waste coding-agent context windows.`,
       suggestion: "Keep AGENTS.md concise and move long reference docs into separate files.",
     });
+  }
+
+  for (const directive of spec.directives) {
+    if (directive.kind === "forbid" && NESTED_QUANTIFIER_RE.test(directive.regex)) {
+      findings.push({
+        source: "static",
+        severity: "warn",
+        ruleId: "spec/regex-backtracking",
+        file: spec.sourcePath,
+        line: directive.line,
+        message: `Regex /${directive.regex}/ has a quantified group containing a quantifier, which can backtrack for a very long time.`,
+        suggestion: "Rewrite it without nested quantifiers; slow patterns are stopped and reported as errors during review.",
+      });
+    }
   }
 
   const seenRules = new Map();
