@@ -129,3 +129,14 @@ test("runLlmReview surfaces HTTP error status clearly", async () => {
     /401 Unauthorized/
   );
 });
+
+test("runLlmReview rejects non-http(s) base URLs", async () => {
+  await assert.rejects(
+    () =>
+      runLlmReview(SAMPLE_SPEC, SAMPLE_FILES, {
+        apiKey: "test-key",
+        baseUrl: "file:///etc/passwd",
+      }),
+    /Only http: and https: are allowed/
+  );
+});

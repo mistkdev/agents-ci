@@ -143,7 +143,13 @@ export function readGitDiff(options = {}) {
   }
 
   if (options.base) {
-    return runGit(["diff", "--unified=3", `${options.base}...HEAD`], options.cwd);
+    const baseRef = options.base.trim();
+    if (!baseRef || baseRef.startsWith("-")) {
+      throw new Error(
+        `Invalid git base ref "${options.base}": must be a non-empty ref not starting with "-".`
+      );
+    }
+    return runGit(["diff", "--unified=3", `${baseRef}...HEAD`, "--"], options.cwd);
   }
 
   if (options.staged) {

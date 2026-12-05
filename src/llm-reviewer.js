@@ -156,6 +156,18 @@ export async function runLlmReview(spec, files, options = {}) {
     DEFAULT_XAI_BASE_URL
   ).replace(/\/+$/, "");
 
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(baseUrl);
+  } catch {
+    throw new Error(`Invalid LLM API base URL: "${baseUrl}".`);
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error(
+      `Unsupported LLM API base URL protocol "${parsedUrl.protocol}". Only http: and https: are allowed.`
+    );
+  }
+
   const endpoint = baseUrl.endsWith("/chat/completions")
     ? baseUrl
     : `${baseUrl}/chat/completions`;

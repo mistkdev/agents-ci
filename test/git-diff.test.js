@@ -95,3 +95,10 @@ test("readGitDiff reads unstaged and staged changes from a real git repo", () =>
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("readGitDiff rejects flag-like base refs to prevent git option injection", () => {
+  assert.throws(
+    () => readGitDiff({ base: "--output=/tmp/evil" }),
+    /Invalid git base ref/
+  );
+});
