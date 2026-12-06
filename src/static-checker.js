@@ -32,7 +32,8 @@ function globToRegExp(glob, nocase = false) {
   }
 
   regexStr += "$";
-  return new RegExp(regexStr, nocase ? "i" : "");
+  // "s": "**" must also cross newlines and U+2028/U+2029, which git allows in file names.
+  return new RegExp(regexStr, nocase ? "is" : "s");
 }
 
 /**
@@ -131,6 +132,59 @@ function isTextLike(filePath) {
   return dot > 0 && TEXT_LIKE_EXTENSIONS.has(base.slice(dot + 1));
 }
 
+/** "src/agents-parser.js" -> "agents-parser" (lower-case, up to the first dot). */
+function fileStem(filePath) {
+  const base = path.posix.basename(filePath.replace(/\\/g, "/")).toLowerCase();
+  const dot = base.indexOf(".", 1);
+  return dot > 0 ? base.slice(0, dot) : base;
+}
+
+/** Extensions a test may share with its source file: ".module.ts" and ".ts". */
+function sourceExtensions(filePath) {
+  const base = path.posix.basename(filePath.replace(/\\/g, "/")).toLowerCase();
+  const dot = base.indexOf(".", 1);
+  const exts = new Set();
+  if (dot > 0) {
+    exts.add(base.slice(dot));
+    exts.add(path.posix.extname(base));
+  }
+  return exts;
+}
+
+/**
+ * True when `relPath` (lower-case, "/"-separated, relative to the test
+ * folder) is a test named after the source file `stem`:
+ * - a folder named after it: calc/add.test.js
+ * - the stem with the source's own extension, optionally after "test_":
+ *   calc.js, test_calc.py (for calc.py)
+ * - the stem followed by a test or spec marker: calc.test.js, calc_test.go,
+ *   CalcTest.java, calc.e2e.spec.ts
+ * "-" and "_" count as the same character. calculator-notes.txt and calc.txt
+ * are not tests for calc.js.
+ * @param {string} relPath
+ * @param {string} stem
+ * @param {Set<string>} exts
+ */
+function isTestFor(relPath, stem, exts) {
+  const same = (text) => text.replace(/-/g, "_");
+  const segments = same(relPath).split("/");
+  const base = segments.pop() ?? "";
+  const name = same(stem);
+  if (segments.includes(name)) return true;
+  const extensions = new Set([...exts].map(same));
+  const prefix = base.match(/^test_?/)?.[0] ?? "";
+  for (const start of prefix ? [0, prefix.length] : [0]) {
+    if (!base.startsWith(name, start)) continue;
+    const after = base.slice(start + name.length);
+    if (extensions.has(after)) return true;
+    if (/^(?:test|spec)s?(?:[._]|$)/.test(after)) return true;
+    if (/^[._]/.test(after) && /(?:^|[._])(?:test|spec)s?(?:[._]|$)/.test(after)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizeRepoPath(p) {
   return String(p ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
 }
@@ -165,37 +219,49 @@ export function runStaticChecks(spec, files, options = {}) {
   const enableBuiltins = options.builtins ?? true;
   const regexTimeoutMs = options.regexTimeoutMs ?? DEFAULT_REGEX_TIMEOUT_MS;
 
-  if (enableBuiltins) {
-    const specPath = normalizeRepoPath(spec.sourcePath);
-    if (spec.refFallback) {
+  // Whether the rules themselves can be trusted is reported even with
+  // --no-builtins: those only turn off the secret/conflict/sensitive-file checks.
+  const specPath = normalizeRepoPath(spec.sourcePath);
+  if (spec.refFallback) {
+    findings.push({
+      source: "static",
+      severity: "error",
+      ruleId: "builtin/spec-untrusted",
+      file: specPath,
+      message: `"${specPath}" does not exist at "${spec.refFallback}", so its rules could only be taken from this change, which can edit them. The review fails rather than trust them.`,
+      suggestion: `Check the spec path and ref. If this change adds ${specPath} for the first time, run it once without --spec-ref (spec-from-base: "false" in the GitHub Action), or merge ${specPath} first.`,
+    });
+  }
+  for (const err of spec.parseErrors ?? []) {
+    findings.push({
+      source: "static",
+      severity: "error",
+      ruleId: "spec/directive-syntax",
+      file: specPath,
+      line: err.line,
+      message: `${err.message} This rule is not enforced until it is fixed.`,
+      suggestion: "Fix the directive (agents-ci lint shows all problems).",
+    });
+  }
+  for (const file of files) {
+    if (normalizeRepoPath(file.path) === specPath || normalizeRepoPath(file.oldPath) === specPath) {
       findings.push({
         source: "static",
-        severity: "warn",
-        ruleId: "builtin/spec-untrusted",
-        file: specPath,
-        message: `"${specPath}" does not exist at "${spec.refFallback}", so the copy from this change was used. Its rules can be edited by the same change they are checking.`,
-        suggestion: `Merge an ${specPath} into "${spec.refFallback}" first so reviews use the trusted version.`,
+        severity: spec.sourceRef ? "info" : "warn",
+        ruleId: "builtin/spec-modified",
+        file: file.path,
+        message: spec.sourceRef
+          ? `This change edits "${specPath}". This review used the version from "${spec.sourceRef}"; the edits apply after merge.`
+          : `This change edits "${specPath}", and this review used the edited copy. A change can relax the rules it is checked against.`,
+        suggestion: spec.sourceRef
+          ? "Have a maintainer review the AGENTS.md edits."
+          : "Load the spec from the base branch (--spec-ref <base>, or spec-from-base in the GitHub Action).",
       });
     }
+  }
 
+  if (enableBuiltins) {
     for (const file of files) {
-      const filePath = normalizeRepoPath(file.path);
-
-      if (filePath === specPath || normalizeRepoPath(file.oldPath) === specPath) {
-        findings.push({
-          source: "static",
-          severity: spec.sourceRef ? "info" : "warn",
-          ruleId: "builtin/spec-modified",
-          file: file.path,
-          message: spec.sourceRef
-            ? `This change edits "${specPath}". This review used the version from "${spec.sourceRef}"; the edits apply after merge.`
-            : `This change edits "${specPath}", and this review used the edited copy. A change can relax the rules it is checked against.`,
-          suggestion: spec.sourceRef
-            ? "Have a maintainer review the AGENTS.md edits."
-            : "Load the spec from the base branch (--spec-ref <base>, or spec-from-base in the GitHub Action).",
-        });
-      }
-
       if (file.status === "deleted") continue;
 
       if (isBuiltinSensitive(file.path)) {
@@ -346,16 +412,45 @@ export function runStaticChecks(spec, files, options = {}) {
         const normalizedSrc = directive.sourcePrefix.replace(/\\/g, "/");
         const normalizedTest = directive.testPrefix.replace(/\\/g, "/");
 
-        const touchedSource = files.some(
+        const isTest = (f) => f.path.replace(/\\/g, "/").startsWith(normalizedTest);
+        const sourceFiles = files.filter(
           (f) =>
             f.status !== "deleted" &&
-            f.path.replace(/\\/g, "/").startsWith(normalizedSrc)
+            f.path.replace(/\\/g, "/").startsWith(normalizedSrc) &&
+            !isTest(f)
         );
-        const touchedTest = files.some((f) =>
-          f.path.replace(/\\/g, "/").startsWith(normalizedTest)
-        );
+        // Deleting a test is not testing the change.
+        const testFiles = files.filter((f) => isTest(f) && f.status !== "deleted");
 
-        if (touchedSource && !touchedTest) {
+        if (directive.perFile) {
+          // Each changed source file needs a changed test named after it
+          // (src/foo-bar.js -> test/foo-bar.test.js, test/foo_bar.spec.js, ...),
+          // judged by its path inside the test folder.
+          const testPaths = testFiles.map((f) =>
+            f.path
+              .replace(/\\/g, "/")
+              .slice(normalizedTest.length)
+              .replace(/^\/+/, "")
+              .toLowerCase()
+          );
+          for (const f of sourceFiles) {
+            const stem = fileStem(f.path);
+            const exts = sourceExtensions(f.path);
+            if (!testPaths.some((p) => isTestFor(p, stem, exts))) {
+              findings.push({
+                source: "static",
+                severity: directive.severity,
+                ruleId: "directive/require-test-for",
+                file: f.path,
+                message: `"${f.path}" changed but no test file under "${normalizedTest}" named after "${stem}" changed (${spec.sourcePath}:${directive.line}).`,
+                suggestion: `Add or update a test such as "${normalizedTest}${stem}.test${path.posix.extname(f.path.toLowerCase()) || ".js"}".`,
+              });
+            }
+          }
+          break;
+        }
+
+        if (sourceFiles.length > 0 && testFiles.length === 0) {
           findings.push({
             source: "static",
             severity: directive.severity,
@@ -363,6 +458,46 @@ export function runStaticChecks(spec, files, options = {}) {
             message: `Changes under "${normalizedSrc}" have no corresponding test changes under "${normalizedTest}" (${spec.sourcePath}:${directive.line}).`,
             suggestion: `Add or update tests under "${normalizedTest}" covering your changes.`,
           });
+        }
+        break;
+      }
+
+      case "require-change": {
+        // A rename touches both its old and its new path.
+        const touches = (f, globs) =>
+          [f.path, f.oldPath].some((p) => p && globs.some((glob) => matchGlob(p, glob)));
+        const trigger = files.find((f) => touches(f, directive.whenGlobs));
+        const satisfied = files.some((f) => touches(f, directive.thenGlobs));
+        if (trigger && !satisfied) {
+          findings.push({
+            source: "static",
+            severity: directive.severity,
+            ruleId: "directive/require-change",
+            file: trigger.path,
+            message: `"${trigger.path}" changed, so ${directive.thenGlobs.join(", ")} should change too (${spec.sourcePath}:${directive.line}).`,
+            suggestion: `Update ${directive.thenGlobs.join(", ")} in the same change.`,
+          });
+        }
+        break;
+      }
+
+      case "protect": {
+        for (const file of files) {
+          const paths = [file.path, file.oldPath].filter(Boolean);
+          const hit = paths.find((p) =>
+            directive.globs.some((glob) => matchGlob(p, glob, { nocase: true }))
+          );
+          if (hit) {
+            findings.push({
+              source: "static",
+              severity: directive.severity,
+              ruleId: "directive/protect",
+              file: hit,
+              message: `"${hit}" is protected by ${spec.sourcePath}:${directive.line} and should not be ${file.status === "deleted" ? "deleted" : file.status === "added" ? "added" : file.status === "renamed" ? "renamed" : "modified"} in this change.`,
+              suggestion:
+                "Revert the change to this file, or have a maintainer make it separately.",
+            });
+          }
         }
         break;
       }

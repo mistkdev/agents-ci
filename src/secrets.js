@@ -62,14 +62,20 @@ const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
 const SECRET_NAME =
   "(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|credentials?|connection[_-]?string)";
 
-// key = "value" / key: 'value' in any language (value must be a string literal)
+// key = "value" / key: 'value' in any language (value must be a string literal).
+// Any non-empty value: short passwords are passwords too. Escaped quotes
+// (\") stay inside the value.
 const QUOTED_ASSIGNMENT_RES = ['"', "'"].map(
   (q) =>
     new RegExp(
-      `(\\b[\\w.-]*${SECRET_NAME}[\\w.-]*["']?\\s*[:=]\\s*)${q}([^${q}\\n]{6,})${q}`,
+      `(\\b[\\w.-]*${SECRET_NAME}[\\w.-]*["']?\\s*[:=]\\s*)${q}((?:\\\\.|[^${q}\\\\\\n])+)${q}`,
       "gi"
     )
 );
+
+// A config value that is nothing but an earlier redaction (optionally quoted,
+// followed by a separator) is left alone; anything more is redacted again.
+const ALREADY_REDACTED_RE = /^(["']?)\[REDACTED\]\1[\s,;]*$/;
 
 // ENV_STYLE_NAME=value lines (upper-case names, like .env files or shell exports)
 const ENV_ASSIGNMENT_RE =
@@ -125,9 +131,7 @@ export function redactSecrets(text, options = {}) {
   out = out.replace(ENV_ASSIGNMENT_RE, `$1${REDACTED}`);
   if (options.config) {
     out = out.replace(CONFIG_ASSIGNMENT_RE, (m, prefix, value) =>
-      value.startsWith(REDACTED) || value.startsWith(`"${REDACTED}`) || value.startsWith(`'${REDACTED}`)
-        ? m
-        : `${prefix}${REDACTED}`
+      ALREADY_REDACTED_RE.test(value) ? m : `${prefix}${REDACTED}`
     );
   }
   return out;

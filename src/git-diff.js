@@ -22,7 +22,11 @@ function unquoteCPath(quoted) {
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
     if (ch !== "\\") {
-      bytes.push(...Buffer.from(ch, "utf8"));
+      // Whole code points: a character outside the BMP (with core.quotePath
+      // off, git leaves it unescaped) is two UTF-16 units.
+      const char = String.fromCodePoint(inner.codePointAt(i));
+      bytes.push(...Buffer.from(char, "utf8"));
+      i += char.length - 1;
       continue;
     }
     const next = inner[i + 1];
@@ -40,15 +44,53 @@ function unquoteCPath(quoted) {
   return Buffer.from(bytes).toString("utf8");
 }
 
-function cleanDiffPath(raw) {
-  let trimmed = raw.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    trimmed = unquoteCPath(trimmed);
+const QUOTED_PATH_RE = /^"(?:[^"\\]|\\.)*"/;
+
+/**
+ * Decode a path from a diff header line. Git quotes any path containing
+ * control characters, quotes or backslashes, so an unquoted path never holds a
+ * tab: a tab ends the name (git adds one after names with spaces in "---" and
+ * "+++" lines; other diff tools put a timestamp after it). Spaces are part of
+ * the name and are kept.
+ * @param {string} raw
+ * @param {{ prefixed?: boolean }} [options] prefixed (default true): strip the
+ *   "a/" or "b/" git adds in "diff --git", "---" and "+++" lines. "rename
+ *   from/to" lines have no prefix.
+ */
+function cleanDiffPath(raw, options = {}) {
+  const quoted = raw.match(QUOTED_PATH_RE);
+  const value = quoted ? unquoteCPath(quoted[0]) : raw.split("\t", 1)[0];
+  if (options.prefixed !== false && (value.startsWith("a/") || value.startsWith("b/"))) {
+    return value.slice(2);
   }
-  if (trimmed.startsWith("a/") || trimmed.startsWith("b/")) {
-    return trimmed.slice(2);
+  return value;
+}
+
+/**
+ * Old and new path from "diff --git a/X b/Y". When both names are unquoted and
+ * equal (every change except a rename or copy), the line is split exactly in
+ * the middle, so names with spaces, including trailing ones, survive.
+ */
+function parseDiffGitHeader(line) {
+  const rest = line.slice("diff --git ".length);
+  const n = (rest.length - 5) / 2;
+  if (
+    Number.isInteger(n) &&
+    n > 0 &&
+    rest.startsWith("a/") &&
+    rest.slice(2 + n, 5 + n) === " b/" &&
+    rest.slice(2, 2 + n) === rest.slice(5 + n)
+  ) {
+    const name = rest.slice(2, 2 + n);
+    return [name, name];
   }
-  return trimmed;
+  const QUOTED = String.raw`"(?:[^"\\]|\\.)*"`;
+  const match =
+    rest.match(new RegExp(String.raw`^(${QUOTED}|a\/\S+)\s+(${QUOTED}|b\/\S+)$`)) ??
+    rest.match(new RegExp(String.raw`^(${QUOTED})\s+(b\/.+)$`)) ??
+    rest.match(new RegExp(String.raw`^(a\/.+?)\s+(${QUOTED})$`)) ??
+    rest.match(/^(a\/.+?)\s+(b\/.+)$/);
+  return match ? [cleanDiffPath(match[1]), cleanDiffPath(match[2])] : ["", ""];
 }
 
 /**
@@ -70,6 +112,19 @@ export function parseUnifiedDiff(rawDiff) {
   let oldRemaining = 0;
   let newRemaining = 0;
   let inHunk = false;
+  let fromGitHeader = false;
+  let sawHunk = false;
+
+  const newFileEntry = (filePath) => ({
+    path: filePath,
+    oldPath: undefined,
+    status: "modified",
+    additions: 0,
+    deletions: 0,
+    addedLines: [],
+    binary: false,
+    patch: "",
+  });
 
   const flushCurrent = () => {
     if (current) {
@@ -78,7 +133,8 @@ export function parseUnifiedDiff(rawDiff) {
     }
   };
 
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     if (inHunk) {
       const marker = line[0];
       if (marker === "+") {
@@ -123,21 +179,33 @@ export function parseUnifiedDiff(rawDiff) {
       newLineNumber = 0;
       patchLines = [line];
 
-      const match = line.match(/^diff --git\s+("(?:[^"\\]|\\.)*"|a\/\S+)\s+("(?:[^"\\]|\\.)*"|b\/\S+)$/)
-        ?? line.match(/^diff --git\s+(a\/.+?)\s+(b\/.+)$/);
-      const oldPath = match ? cleanDiffPath(match[1]) : "";
-      const newPath = match ? cleanDiffPath(match[2]) : "";
+      const [oldPath, newPath] = parseDiffGitHeader(line);
 
-      current = {
-        path: newPath || oldPath,
-        oldPath: oldPath && oldPath !== newPath ? oldPath : undefined,
-        status: "modified",
-        additions: 0,
-        deletions: 0,
-        addedLines: [],
-        binary: false,
-        patch: "",
-      };
+      current = newFileEntry(newPath || oldPath);
+      current.oldPath = oldPath && oldPath !== newPath ? oldPath : undefined;
+      fromGitHeader = true;
+      sawHunk = false;
+      continue;
+    }
+
+    // A plain unified diff (diff -u, or a "---"/"+++" pair after the hunks
+    // of the previous file) starts a file without a "diff --git" line.
+    if (
+      line.startsWith("--- ") &&
+      (lines[index + 1] ?? "").startsWith("+++ ") &&
+      (!current || sawHunk || !fromGitHeader)
+    ) {
+      flushCurrent();
+      inHunk = false;
+      newLineNumber = 0;
+      patchLines = [line];
+      const oldName = cleanDiffPath(line.slice(4));
+      current = newFileEntry(oldName);
+      if (cleanDiffPath(line.slice(4), { prefixed: false }) === "/dev/null") {
+        current.status = "added";
+      }
+      fromGitHeader = false;
+      sawHunk = false;
       continue;
     }
 
@@ -149,6 +217,7 @@ export function parseUnifiedDiff(rawDiff) {
       /^@@\s+-\d+(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/
     );
     if (hunkMatch) {
+      sawHunk = true;
       patchLines.push(line);
       oldRemaining = hunkMatch[1] === undefined ? 1 : Number.parseInt(hunkMatch[1], 10);
       newLineNumber = Number.parseInt(hunkMatch[2], 10);
@@ -165,14 +234,25 @@ export function parseUnifiedDiff(rawDiff) {
       current.status = "deleted";
     } else if (line.startsWith("rename from ")) {
       current.status = "renamed";
-      current.oldPath = cleanDiffPath(line.slice("rename from ".length));
+      current.oldPath = cleanDiffPath(line.slice("rename from ".length), { prefixed: false });
     } else if (line.startsWith("rename to ")) {
       current.status = "renamed";
-      current.path = cleanDiffPath(line.slice("rename to ".length));
+      current.path = cleanDiffPath(line.slice("rename to ".length), { prefixed: false });
+    } else if (line.startsWith("copy from ")) {
+      // A copy adds a file; its source is unchanged and must not count as
+      // changed (e.g. for require-change).
+      current.status = "added";
+      current.oldPath = undefined;
+    } else if (line.startsWith("copy to ")) {
+      current.status = "added";
+      current.oldPath = undefined;
+      current.path = cleanDiffPath(line.slice("copy to ".length), { prefixed: false });
     } else if (line.startsWith("+++ ")) {
-      const target = line.slice(4).trim();
-      if (target !== "/dev/null") {
+      const target = line.slice(4);
+      if (cleanDiffPath(target, { prefixed: false }) !== "/dev/null") {
         current.path = cleanDiffPath(target);
+      } else if (!fromGitHeader) {
+        current.status = "deleted";
       }
     } else if (/^Binary files .* differ$/.test(line) || line === "GIT binary patch") {
       current.binary = true;
@@ -180,13 +260,21 @@ export function parseUnifiedDiff(rawDiff) {
   }
 
   flushCurrent();
+
+  // Never pass a diff we could not read: that would look like "no changes".
+  if (files.length === 0 && /^(?:@@ |Binary files |GIT binary patch)/m.test(rawDiff)) {
+    throw new Error(
+      "Could not parse the diff: it has hunks but no file headers (expected \"diff --git\" or \"---\"/\"+++\" lines)."
+    );
+  }
   return files;
 }
 
-function runGit(args, cwd, input) {
+function runGit(args, cwd, input, env) {
   try {
     return execFileSync("git", args, {
       cwd,
+      env: env ? { ...process.env, ...env } : undefined,
       encoding: "utf8",
       maxBuffer: 20 * 1024 * 1024,
       input,
@@ -223,7 +311,17 @@ const SAFE_CONFIG = [
   "-c", "diff.mnemonicPrefix=false",
   "-c", "diff.relative=false",
   "-c", "core.quotePath=true",
+  "-c", "diff.ignoreSubmodules=none",
+  "-c", "diff.submodule=short",
+  "-c", "diff.interHunkContext=0",
+  // Renames, never copies: a copied file's source is unchanged.
+  "-c", "diff.renames=true",
+  // A global attributes file could mark files binary and hide their content.
+  // .git/info/attributes cannot be overridden: keep it clean on CI runners.
+  "-c", "core.attributesFile=/dev/null",
 ];
+// Skip the system-wide gitattributes file too.
+const SAFE_ENV = { GIT_ATTR_NOSYSTEM: "1" };
 const SAFE_DIFF_ARGS = [
   "--no-color",
   "--no-ext-diff",
@@ -231,6 +329,8 @@ const SAFE_DIFF_ARGS = [
   "--src-prefix=a/",
   "--dst-prefix=b/",
   "--unified=3",
+  "--submodule=short",
+  "--ignore-submodules=none",
 ];
 
 /**
@@ -244,15 +344,38 @@ function gitDiff(extraArgs, cwd) {
   try {
     return runGit(
       [...SAFE_CONFIG, `--attr-source=${emptyTree}`, "diff", ...SAFE_DIFF_ARGS, ...extraArgs],
-      cwd
+      cwd,
+      undefined,
+      SAFE_ENV
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (/unknown option/i.test(message) && /attr-source/.test(message)) {
-      return runGit([...SAFE_CONFIG, "diff", "--text", ...SAFE_DIFF_ARGS, ...extraArgs], cwd);
+      // Binary content then arrives as text and cannot be told apart
+      // reliably, so the CLI sends nothing to an LLM on such git
+      // (gitHasAttrSource).
+      return runGit(
+        [...SAFE_CONFIG, "diff", "--text", ...SAFE_DIFF_ARGS, ...extraArgs],
+        cwd,
+        undefined,
+        SAFE_ENV
+      );
     }
     throw err;
   }
+}
+
+/**
+ * True when git supports --attr-source (git >= 2.40). Older git diffs with
+ * --text instead, so binary files arrive as text and cannot be told apart
+ * reliably: the CLI then does not upload the diff to an LLM.
+ * @param {string} [cwd]
+ */
+export function gitHasAttrSource(cwd) {
+  const version = runGit(["--version"], cwd).match(/(\d+)\.(\d+)/);
+  if (!version) return false;
+  const [major, minor] = [Number(version[1]), Number(version[2])];
+  return major > 2 || (major === 2 && minor >= 40);
 }
 
 export function readGitDiff(options = {}) {

@@ -4,7 +4,9 @@ export type DirectiveKind =
   | "forbid"
   | "forbid-file"
   | "max-diff-lines"
-  | "require-test-for";
+  | "require-test-for"
+  | "require-change"
+  | "protect";
 
 export interface BaseDirective {
   kind: DirectiveKind;
@@ -34,13 +36,31 @@ export interface RequireTestForDirective extends BaseDirective {
   kind: "require-test-for";
   sourcePrefix: string;
   testPrefix: string;
+  /**
+   * Each changed source file needs a changed test named after it (foo.test.js,
+   * foo_test.go, FooTest.java, test_foo.py, a foo/ folder; see the README).
+   */
+  perFile: boolean;
+}
+
+export interface RequireChangeDirective extends BaseDirective {
+  kind: "require-change";
+  whenGlobs: string[];
+  thenGlobs: string[];
+}
+
+export interface ProtectDirective extends BaseDirective {
+  kind: "protect";
+  globs: string[];
 }
 
 export type Directive =
   | ForbidDirective
   | ForbidFileDirective
   | MaxDiffLinesDirective
-  | RequireTestForDirective;
+  | RequireTestForDirective
+  | RequireChangeDirective
+  | ProtectDirective;
 
 export interface AgentRule {
   id: string;
@@ -141,18 +161,64 @@ export interface LlmReviewOptions {
   apiKey?: string;
   baseUrl?: string;
   model?: string;
+  /** Character budget per request (default 24000). */
   maxDiffChars?: number;
+  /** Requests per review, 1-20 (default 1). */
+  maxRequests?: number;
   timeoutMs?: number;
   dryRun?: boolean;
   fetchImpl?: typeof fetch;
+}
+
+export interface ReviewCoverage {
+  totalFiles: number;
+  reviewed: string[];
+  /** Sent, but cut to fit the budget. */
+  partial: string[];
+  /** Not sent: no budget left. */
+  skipped: string[];
+  /** Not sent on purpose: sensitive or binary. */
+  withheld: string[];
+}
+
+export interface ReviewChunk {
+  files: string[];
+  text: string;
+  truncated: boolean;
 }
 
 export interface LlmReviewOutput {
   summary: string;
   findings: Finding[];
   model: string;
+  coverage: ReviewCoverage;
   dryRunPrompt?: BuiltPrompt;
+  dryRunPrompts?: BuiltPrompt[];
+  /** API requests actually made (0 for a dry run or when nothing fit). */
+  requestCount: number;
 }
+
+export interface UpsertCommentOptions {
+  token: string;
+  repository: string;
+  prNumber: number;
+  body: string;
+  /** Token is sent here; GitHub or your GitHub Enterprise Server only. */
+  apiUrl?: string;
+  /** Login the token posts as (default github-actions[bot]); only its comment is updated. */
+  author?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export type UpsertCommentResult =
+  | {
+      action: "created" | "updated";
+      id?: number;
+      skipped?: undefined;
+      /** Set when not every comment could be searched for an earlier report. */
+      note?: string;
+    }
+  | { skipped: true; reason: string };
 
 export interface SecretPattern {
   label: string;
@@ -161,6 +227,10 @@ export interface SecretPattern {
 
 export const DEFAULT_XAI_BASE_URL: string;
 export const DEFAULT_XAI_MODEL: string;
+export const DEFAULT_MAX_DIFF_CHARS: number;
+export const MAX_LLM_REQUESTS: number;
+export const REPORT_MARKER: string;
+export const DEFAULT_COMMENT_AUTHOR: string;
 export const DEFAULT_AGENTS_MD: string;
 export const BUILTIN_SENSITIVE_FILE_GLOBS: string[];
 export const SECRET_TOKEN_PATTERNS: SecretPattern[];
@@ -171,6 +241,11 @@ export function lintAgentsSpec(spec: AgentsSpec): Finding[];
 
 export function parseUnifiedDiff(rawDiff: string): DiffFile[];
 export function readGitDiff(options?: ReadGitDiffOptions): string;
+/**
+ * True for git 2.40 or later (--attr-source). Older git diffs binary files as
+ * text, and the CLI then sends nothing to an LLM.
+ */
+export function gitHasAttrSource(cwd?: string): boolean;
 /** Returns null when the file does not exist at `ref`. */
 export function readGitFileAtRef(ref: string, filePath: string, cwd?: string): string | null;
 export function assertSafeRef(ref: string, label?: string): string;
@@ -194,6 +269,12 @@ export function buildReviewPrompt(
   files: DiffFile[],
   maxDiffChars?: number
 ): BuiltPrompt;
+export function planReviewChunks(
+  spec: AgentsSpec,
+  files: DiffFile[],
+  options?: { maxDiffChars?: number; maxRequests?: number }
+): { chunks: ReviewChunk[]; coverage: ReviewCoverage };
+export function coverageFinding(coverage: ReviewCoverage): Finding | null;
 export function parseLlmReviewResponse(rawText: string): {
   summary: string;
   findings: Finding[];
@@ -215,6 +296,7 @@ export function countSeverities(findings: Finding[]): {
   infos: number;
 };
 export function sanitizeText(text: unknown): string;
+export function sanitizeMultiline(text: unknown): string;
 export function escapeMarkdownText(text: unknown): string;
 export function formatTerminalReport(
   result: ReviewResult,
@@ -228,3 +310,9 @@ export function formatLintReport(
   format?: "terminal" | "json",
   options?: { color?: boolean }
 ): string;
+
+export function readEventPullNumber(eventPath: string | undefined): number;
+export function buildCommentBody(report: string): string;
+export function upsertPullRequestComment(
+  options: UpsertCommentOptions
+): Promise<UpsertCommentResult>;

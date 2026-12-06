@@ -30,17 +30,38 @@ inputs:
     required: false
     default: "grok-4.7"
   xai-api-key:
-    description: "xAI API key (required when enable-llm is true; only ever sent to *.x.ai)"
+    description: "xAI API key (only ever sent to *.x.ai). Without it (e.g. fork pull requests, which get no secrets) the review runs static checks only and logs a warning"
     required: false
     default: ""
+  max-llm-requests:
+    description: "Max LLM requests per review (1-20). Larger diffs are split; anything left out is listed in the report"
+    required: false
+    default: "1"
   format:
     description: "Output format: terminal | markdown | json"
     required: false
     default: "markdown"
   out:
-    description: "Optional file path to write the formatted report"
+    description: "Optional file path for a copy of the formatted report (replaced, never written through a symlink). The comment is always posted from this run's own copy in RUNNER_TEMP"
     required: false
     default: "agents-ci-report.md"
+  comment:
+    description: "Post the Markdown report as a pull request comment, updated in place on later runs (true | false). Needs pull-requests: write"
+    required: false
+    default: "false"
+  github-token:
+    description: "Token used to post the comment"
+    required: false
+    default: ${{ github.token }}
+  comment-author:
+    description: "Login the token posts as; only that account's earlier report comment is updated. Change it when github-token is a GitHub App token"
+    required: false
+    default: "github-actions[bot]"
+
+outputs:
+  report:
+    description: "Path of this run's report file (in RUNNER_TEMP), or empty if the review did not finish"
+    value: ${{ steps.review.outputs.report }}
 
 runs:
   using: "composite"
@@ -51,6 +72,7 @@ runs:
         node-version: "22"
 
     - name: Run agents-ci review
+      id: review
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -63,20 +85,68 @@ runs:
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_OUT: ${{ inputs.out }}
         INPUT_ENABLE_LLM: ${{ inputs.enable-llm }}
+        INPUT_MAX_LLM_REQUESTS: ${{ inputs.max-llm-requests }}
       run: |
         LLM_FLAG="--no-llm"
         if [ "$INPUT_ENABLE_LLM" = "true" ]; then
-          LLM_FLAG="--llm"
+          if [ -n "$XAI_API_KEY" ]; then
+            LLM_FLAG="--llm"
+          else
+            echo "::warning::agents-ci: enable-llm is true but no xai-api-key is available (fork pull requests get no secrets); running static checks only."
+          fi
         fi
         SPEC_REF_ARGS=()
         if [ "$INPUT_SPEC_FROM_BASE" = "true" ]; then
           SPEC_REF_ARGS=(--spec-ref "$INPUT_BASE")
         fi
+
+        # The report goes to a new, empty file outside the checkout, which the
+        # change under review controls; only this file is ever posted. The CLI
+        # writes it (and the optional copy in the checkout, refusing links) by
+        # renaming a finished temporary file into place, so it is either empty
+        # or complete.
+        REPORT="$(mktemp "${RUNNER_TEMP:-/tmp}/agents-ci-report.XXXXXX")"
+        OUT_ARGS=(--out "$REPORT")
+        if [ -n "$INPUT_OUT" ]; then
+          OUT_ARGS+=(--out "$INPUT_OUT")
+        fi
+        set +e
         node "$ACTION_PATH/src/cli.js" review \
           --spec "$INPUT_SPEC" \
           "${SPEC_REF_ARGS[@]}" \
           --base "$INPUT_BASE" \
           --format "$INPUT_FORMAT" \
           --fail-on "$INPUT_FAIL_ON" \
-          --out "$INPUT_OUT" \
+          "${OUT_ARGS[@]}" \
+          --max-llm-requests "$INPUT_MAX_LLM_REQUESTS" \
           "$LLM_FLAG"
+        STATUS=$?
+        set -e
+
+        # Still empty: the review stopped before it had a report.
+        if [ -s "$REPORT" ]; then
+          echo "report=$REPORT" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$STATUS"
+
+    # Runs even when the review step failed, so a failing PR still gets its
+    # report, but only if that step wrote one.
+    - name: Post report to the pull request
+      if: ${{ !cancelled() && inputs.comment == 'true' && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        REPORT: ${{ steps.review.outputs.report }}
+      run: |
+        if [ "$INPUT_FORMAT" != "markdown" ]; then
+          echo "::warning::agents-ci: comment needs format: markdown; report not posted."
+          exit 0
+        fi
+        if [ -z "$REPORT" ]; then
+          echo "::warning::agents-ci: the review did not produce a report (see the step above); nothing posted."
+          exit 0
+        fi
+        node "$ACTION_PATH/src/cli.js" comment --file "$REPORT" --author "$INPUT_COMMENT_AUTHOR"

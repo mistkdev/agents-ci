@@ -1,6 +1,6 @@
 {
   "name": "agents-ci",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Turn repository AGENTS.md guidelines into automated diff & PR checks for Grok Build, xAI API, and CI workflows.",
   "license": "MIT",
   "type": "module",

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { readGitFileAtRef } from "./git-diff.js";
 
 const VALID_SEVERITIES = new Set(["error", "warn", "info"]);
@@ -161,21 +162,21 @@ function parseDirectiveLine(body, rawLine, lineNumber) {
     };
   }
 
-  // 4. require-test-for <srcPrefix> in <testPrefix> [severity=<error|warn|info>]
+  // 4. require-test-for <srcPrefix> in <testPrefix> [per-file] [severity=<error|warn|info>]
   if (trimmed.startsWith("require-test-for ")) {
     const match = trimmed.match(
-      /^require-test-for\s+(\S+)\s+in\s+(\S+)(?:\s+severity=(\S+))?$/
+      /^require-test-for\s+(\S+)\s+in\s+(\S+)(?:\s+(per-file))?(?:\s+severity=(\S+))?$/
     );
     if (!match) {
       return {
         error: {
           line: lineNumber,
-          message: `Invalid 'require-test-for' directive syntax: "${trimmed}". Expected: require-test-for src/ in test/ severity=warn`,
+          message: `Invalid 'require-test-for' directive syntax: "${trimmed}". Expected: require-test-for src/ in test/ [per-file] severity=warn`,
         },
       };
     }
 
-    const [, sourcePrefix, testPrefix, severityPart] = match;
+    const [, sourcePrefix, testPrefix, perFile, severityPart] = match;
     const severity = parseSeverity(severityPart, "warn");
     if (!severity) {
       return {
@@ -194,6 +195,93 @@ function parseDirectiveLine(body, rawLine, lineNumber) {
         severity,
         sourcePrefix: sourcePrefix.replace(/\\/g, "/"),
         testPrefix: testPrefix.replace(/\\/g, "/"),
+        perFile: Boolean(perFile),
+      },
+    };
+  }
+
+  // 5. require-change <glob1,glob2> with <glob3,glob4> [severity=<error|warn|info>]
+  if (trimmed.startsWith("require-change ")) {
+    const match = trimmed.match(
+      /^require-change\s+(\S+)\s+with\s+(\S+)(?:\s+severity=(\S+))?$/
+    );
+    if (!match) {
+      return {
+        error: {
+          line: lineNumber,
+          message: `Invalid 'require-change' directive syntax: "${trimmed}". Expected: require-change src/index.js with types/index.d.ts severity=warn`,
+        },
+      };
+    }
+    const [, whenPart, thenPart, severityPart] = match;
+    const severity = parseSeverity(severityPart, "warn");
+    if (!severity) {
+      return {
+        error: {
+          line: lineNumber,
+          message: `Invalid severity "${severityPart}" in directive. Use error, warn, or info.`,
+        },
+      };
+    }
+    const whenGlobs = splitGlobs(whenPart);
+    const thenGlobs = splitGlobs(thenPart);
+    if (whenGlobs.length === 0 || thenGlobs.length === 0) {
+      return {
+        error: {
+          line: lineNumber,
+          message: `'require-change' needs file globs on both sides of "with".`,
+        },
+      };
+    }
+    return {
+      directive: {
+        kind: "require-change",
+        raw: rawLine,
+        line: lineNumber,
+        severity,
+        whenGlobs,
+        thenGlobs,
+      },
+    };
+  }
+
+  // 6. protect <glob1,glob2> [severity=<error|warn|info>]
+  if (trimmed.startsWith("protect ")) {
+    const match = trimmed.match(/^protect\s+(\S+)(?:\s+severity=(\S+))?$/);
+    if (!match) {
+      return {
+        error: {
+          line: lineNumber,
+          message: `Invalid 'protect' directive syntax: "${trimmed}". Expected: protect dist/**,package-lock.json severity=error`,
+        },
+      };
+    }
+    const [, globPart, severityPart] = match;
+    const severity = parseSeverity(severityPart, "error");
+    if (!severity) {
+      return {
+        error: {
+          line: lineNumber,
+          message: `Invalid severity "${severityPart}" in directive. Use error, warn, or info.`,
+        },
+      };
+    }
+    const globs = splitGlobs(globPart);
+    if (globs.length === 0) {
+      return {
+        error: {
+          line: lineNumber,
+          message: `No file globs provided in 'protect' directive.`,
+        },
+      };
+    }
+    return {
+      directive: {
+        kind: "protect",
+        raw: rawLine,
+        line: lineNumber,
+        severity,
+        globs,
       },
     };
   }
@@ -201,7 +289,7 @@ function parseDirectiveLine(body, rawLine, lineNumber) {
   return {
     error: {
       line: lineNumber,
-      message: `Unknown agents-ci directive: "${trimmed}". Supported: forbid, forbid-file, max-diff-lines, require-test-for.`,
+      message: `Unknown agents-ci directive: "${trimmed}". Supported: forbid, forbid-file, max-diff-lines, require-test-for, require-change, protect.`,
     },
   };
 }
@@ -292,7 +380,8 @@ export function parseAgentsMarkdown(content, sourcePath = "AGENTS.md") {
  * Load AGENTS.md from the working tree, or from a git ref (e.g. the PR base)
  * so that a change cannot edit the rules it is being checked against.
  * If the file does not exist at the ref, the working-tree copy is used and
- * `spec.refFallback` records the ref (the static checker then warns).
+ * `spec.refFallback` records the ref: the static checker then fails the
+ * review (builtin/spec-untrusted) and the CLI sends nothing to an LLM.
  * @param {string} specPath
  * @param {{ ref?: string, cwd?: string }} [options]
  */
@@ -304,17 +393,20 @@ export function loadAgentsSpec(specPath, options = {}) {
       spec.sourceRef = options.ref.trim();
       return spec;
     }
-    const spec = loadAgentsSpec(specPath);
+    // Not at the ref: read the working-tree copy (from the same repository)
+    // so other findings still show; runStaticChecks fails the review.
+    const spec = loadAgentsSpec(specPath, { cwd: options.cwd });
     spec.refFallback = options.ref.trim();
     return spec;
   }
 
-  if (!fs.existsSync(specPath)) {
+  const fullPath = path.resolve(options.cwd ?? ".", specPath);
+  if (!fs.existsSync(fullPath)) {
     throw new Error(
       `Could not find AGENTS spec at "${specPath}". Run "agents-ci init" to scaffold a starter AGENTS.md.`
     );
   }
-  const content = fs.readFileSync(specPath, "utf8");
+  const content = fs.readFileSync(fullPath, "utf8");
   return parseAgentsMarkdown(content, specPath);
 }
 

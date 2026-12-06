@@ -239,25 +239,26 @@ test("--spec-ref reads AGENTS.md from the base so a change cannot drop its own r
   }
 });
 
-test("loadAgentsSpec falls back with a warning when the spec is missing at the ref, and rejects bad refs", () => {
+test("a spec missing at --spec-ref fails the review (even with builtins off), and bad refs are rejected", () => {
   const repo = makeRepo();
   try {
     repo.write("README", "x\n");
     const base = repo.commit("base");
-    repo.write("AGENTS.md", "# Repo\n- Rule.\n");
+    repo.write("AGENTS.md", "# Repo\n- Rule from the change.\n");
     repo.commit("add spec");
 
     assert.equal(readGitFileAtRef(base, "AGENTS.md", repo.dir), null);
-    assert.ok(readGitFileAtRef("HEAD", "AGENTS.md", repo.dir).includes("- Rule."));
+    assert.ok(readGitFileAtRef("HEAD", "AGENTS.md", repo.dir).includes("- Rule from the change."));
 
-    const cwd = process.cwd();
-    process.chdir(repo.dir);
-    try {
-      const spec = loadAgentsSpec("AGENTS.md", { ref: base, cwd: repo.dir });
-      assert.equal(spec.refFallback, base);
-      assert.ok(ruleIds(runStaticChecks(spec, [])).includes("builtin/spec-untrusted"));
-    } finally {
-      process.chdir(cwd);
+    // The working-tree copy comes from options.cwd, not the process directory.
+    const spec = loadAgentsSpec("AGENTS.md", { ref: base, cwd: repo.dir });
+    assert.equal(spec.refFallback, base);
+    assert.ok(spec.rawContent.includes("- Rule from the change."));
+    for (const builtins of [true, false]) {
+      const untrusted = runStaticChecks(spec, [], { builtins }).find(
+        (f) => f.ruleId === "builtin/spec-untrusted"
+      );
+      assert.equal(untrusted?.severity, "error");
     }
 
     assert.throws(() => readGitFileAtRef("--output=x", "AGENTS.md", repo.dir), /Invalid spec ref/);
@@ -494,6 +495,26 @@ test("terminal report neutralises escape sequences", () => {
   );
   assert.equal(out.includes(ESC), false);
   assert.ok(out.includes("hidden"));
+});
+
+test("terminal report escapes U+2028/U+2029 line and paragraph separators", () => {
+  const LS = String.fromCharCode(0x2028);
+  const PS = String.fromCharCode(0x2029);
+  const out = formatTerminalReport(
+    {
+      specPath: "AGENTS.md",
+      filesChecked: 1,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      findings: [{ source: "llm", severity: "info", ruleId: "r", file: `a${LS}b.js`, message: `m${PS}n` }],
+      llmUsed: false,
+      summary: "done",
+      passed: true,
+    },
+    { color: false }
+  );
+  assert.equal(out.includes(LS) || out.includes(PS), false);
+  assert.ok(out.includes("\\u2028") && out.includes("\\u2029"));
 });
 
 // ------------------------------------------------------------------------ CLI

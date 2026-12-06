@@ -1,3 +1,9 @@
+import { sanitizeMultiline, sanitizeText } from "./text-safety.js";
+
+// File names, LLM output and API errors are untrusted and must not drive the
+// terminal or inject markup; see text-safety.js.
+export { sanitizeMultiline, sanitizeText };
+
 const ANSI = {
   reset: "\x1b[0m",
   bold: "\x1b[1m",
@@ -7,25 +13,6 @@ const ANSI = {
   cyan: "\x1b[36m",
   green: "\x1b[32m",
 };
-
-// C0/C1 control characters (incl. ESC) and bidi overrides. File names, LLM
-// output and API errors are untrusted and must not drive the terminal.
-const UNSAFE_CHARS_RE =
-  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
-
-function visibleEscape(ch) {
-  return `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
-}
-
-/**
- * Make untrusted text safe for a single terminal line.
- * @param {unknown} text
- */
-export function sanitizeText(text) {
-  return String(text ?? "")
-    .replace(/\r?\n|\t/g, " ")
-    .replace(UNSAFE_CHARS_RE, visibleEscape);
-}
 
 function sanitizeBlock(text) {
   return String(text ?? "")
@@ -160,9 +147,15 @@ export function formatMarkdownReport(result) {
   lines.push("");
 
   if (result.summary) {
+    // Also escape what only means something at the start of a line: setext
+    // heading underlines (=== / ---), list markers and ordered-list numbers.
     const quoted = String(result.summary)
       .split(/\r?\n/)
-      .map((line) => `> ${escapeMarkdownText(line)}`)
+      .map((line) =>
+        `> ${escapeMarkdownText(line)
+          .replace(/^(\s*)([-=+])/, "$1\\$2")
+          .replace(/^(\s*\d+)([.)])/, "$1\\$2")}`
+      )
       .join("\n");
     lines.push(quoted);
     lines.push("");
@@ -190,8 +183,24 @@ export function formatMarkdownReport(result) {
   return lines.join("\n") + "\n";
 }
 
+// U+2028 / U+2029 are valid inside JSON strings, but some log viewers and
+// older JavaScript parsers treat them as line breaks. Built from code points
+// so this file stays plain ASCII.
+const JSON_LINE_SEPARATORS_RE = new RegExp(
+  `[${String.fromCharCode(0x2028)}${String.fromCharCode(0x2029)}]`,
+  "g"
+);
+
+/** JSON.stringify, with U+2028 / U+2029 written as escapes (same data). */
+function toJson(value) {
+  return JSON.stringify(value, null, 2).replace(
+    JSON_LINE_SEPARATORS_RE,
+    (c) => `\\u${c.charCodeAt(0).toString(16)}`
+  );
+}
+
 export function formatJsonReport(result) {
-  return JSON.stringify(result, null, 2) + "\n";
+  return toJson(result) + "\n";
 }
 
 export function formatLintReport(
@@ -205,18 +214,14 @@ export function formatLintReport(
 
   if (format === "json") {
     return (
-      JSON.stringify(
-        {
-          specPath,
-          passed,
-          errors: counts.errors,
-          warnings: counts.warnings,
-          infos: counts.infos,
-          findings,
-        },
-        null,
-        2
-      ) + "\n"
+      toJson({
+        specPath,
+        passed,
+        errors: counts.errors,
+        warnings: counts.warnings,
+        infos: counts.infos,
+        findings,
+      }) + "\n"
     );
   }
 

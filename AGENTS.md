@@ -8,6 +8,8 @@ This repository dogfoods its own `AGENTS.md` specification with `agents-ci` and 
 - Keep bundled TypeScript declarations in `types/index.d.ts` synchronized with public exports in `src/index.js`.
 - Keep core parsing, checking, and reporting functions pure and easily unit-testable.
 
+<!-- agents-ci: require-change src/index.js with types/index.d.ts severity=warn -->
+
 ## Coding Conventions
 
 - Write CLI output via `process.stdout.write` and `process.stderr.write`; avoid leftover `console.log` calls in `src/`.
